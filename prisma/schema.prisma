@@ -1,0 +1,666 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// ENUMS
+// ============================================================
+
+enum TransactionStatus {
+  UNPAID
+  PAID
+  PROCESSING
+  SUCCESS
+  FAILED
+  EXPIRED
+  REFUNDED
+}
+
+enum ApiProvider {
+  DIGIFLAZZ
+  TRIPAY
+  WHATSAPP
+}
+
+enum ApiMode {
+  SANDBOX
+  PRODUCTION
+}
+
+enum MarginType {
+  PERCENT
+  FIXED
+}
+
+enum RoundingMode {
+  NONE
+  UP_100
+  UP_500
+  UP_1000
+}
+
+enum FeePaidBy {
+  CUSTOMER
+  MERCHANT
+}
+
+enum DiscountType {
+  PERCENT
+  FIXED
+}
+
+enum NotificationChannel {
+  WHATSAPP
+  EMAIL
+  SYSTEM
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum JobType {
+  SYNC_PRODUCTS
+  PROCESS_TOPUP
+  CHECK_TOPUP_STATUS
+  CHECK_PAYMENT_STATUS
+  EXPIRE_INVOICES
+  RECONCILE_PAYMENTS
+  SEND_NOTIFICATION
+}
+
+// ============================================================
+// 1-4. USERS, ADMINS, ROLES, PERMISSIONS
+// ============================================================
+
+model User {
+  id           String        @id @default(cuid())
+  name         String
+  email        String        @unique
+  phone        String?       @unique
+  passwordHash String        @map("password_hash")
+  isActive     Boolean       @default(true) @map("is_active")
+  isBlocked    Boolean       @default(false) @map("is_blocked")
+  blockedAt    DateTime?     @map("blocked_at")
+  blockReason  String?       @map("block_reason")
+  lastLoginAt  DateTime?     @map("last_login_at")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+
+  transactions Transaction[]
+
+  @@index([email])
+  @@index([phone])
+  @@index([isBlocked])
+  @@map("users")
+}
+
+model Role {
+  id          String           @id @default(cuid())
+  code        String           @unique
+  name        String
+  description String?
+  isSystem    Boolean          @default(false) @map("is_system")
+  createdAt   DateTime         @default(now()) @map("created_at")
+  updatedAt   DateTime         @updatedAt @map("updated_at")
+
+  admins      Admin[]
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String           @id @default(cuid())
+  code        String           @unique
+  name        String
+  group       String
+  description String?
+  createdAt   DateTime         @default(now()) @map("created_at")
+
+  roles       RolePermission[]
+
+  @@index([group])
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String     @map("role_id")
+  permissionId String     @map("permission_id")
+
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model Admin {
+  id           String     @id @default(cuid())
+  name         String
+  email        String     @unique
+  passwordHash String     @map("password_hash")
+  roleId       String     @map("role_id")
+  isActive     Boolean    @default(true) @map("is_active")
+  isSetupOwner Boolean    @default(false) @map("is_setup_owner")
+  lastLoginAt  DateTime?  @map("last_login_at")
+  lastLoginIp  String?    @map("last_login_ip")
+  createdAt    DateTime   @default(now()) @map("created_at")
+  updatedAt    DateTime   @updatedAt @map("updated_at")
+
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  auditLogs    AuditLog[]
+
+  @@index([email])
+  @@index([roleId])
+  @@map("admins")
+}
+
+// ============================================================
+// 5-7. CATEGORIES, PRODUCTS, PRODUCT SYNC LOGS
+// ============================================================
+
+model Category {
+  id               String       @id @default(cuid())
+  slug             String       @unique
+  name             String
+  publisher        String?
+  brandMatch       String?      @map("brand_match")
+  groupType        String       @default("GAME") @map("group_type") // GAME | VOUCHER | EWALLET | PLN | OTHER
+  imageUrl         String?      @map("image_url")
+  bannerUrl        String?      @map("banner_url")
+  description      String?
+  guideText        String?      @map("guide_text")
+  requiresZoneId   Boolean      @default(false) @map("requires_zone_id")
+  userIdLabel      String       @default("User ID") @map("user_id_label")
+  zoneIdLabel      String?      @default("Zone ID") @map("zone_id_label")
+  userIdPlaceholder String?     @map("user_id_placeholder")
+  zoneIdPlaceholder String?     @map("zone_id_placeholder")
+  marginType       MarginType?  @map("margin_type")
+  marginValue      Decimal?     @db.Decimal(14, 2) @map("margin_value")
+  roundingMode     RoundingMode @default(UP_100) @map("rounding_mode")
+  isFeatured       Boolean      @default(false) @map("is_featured")
+  isActive         Boolean      @default(true) @map("is_active")
+  sortOrder        Int          @default(0) @map("sort_order")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+
+  products         Product[]
+
+  @@index([isActive, sortOrder])
+  @@index([isFeatured])
+  @@index([groupType])
+  @@map("categories")
+}
+
+model Product {
+  id               String        @id @default(cuid())
+  categoryId       String        @map("category_id")
+  skuCode          String        @unique @map("sku_code")
+  supplierSkuCode  String?       @map("supplier_sku_code")
+  name             String
+  brand            String?
+  productType      String        @default("Umum") @map("product_type")
+  description      String?
+  costPrice        Decimal       @db.Decimal(14, 2) @map("cost_price")
+  sellPrice        Decimal       @db.Decimal(14, 2) @map("sell_price")
+  promoPrice       Decimal?      @db.Decimal(14, 2) @map("promo_price")
+  promoEndsAt      DateTime?     @map("promo_ends_at")
+  customMarginType MarginType?   @map("custom_margin_type")
+  customMarginVal  Decimal?      @db.Decimal(14, 2) @map("custom_margin_val")
+  useCustomPrice   Boolean       @default(false) @map("use_custom_price")
+  supplierAvailable Boolean      @default(true) @map("supplier_available")
+  buyerProductStatus Boolean     @default(true) @map("buyer_product_status")
+  sellerProductStatus Boolean    @default(true) @map("seller_product_status")
+  isManual         Boolean       @default(false) @map("is_manual")
+  isFeatured       Boolean       @default(false) @map("is_featured")
+  isActive         Boolean       @default(true) @map("is_active")
+  sortOrder        Int           @default(0) @map("sort_order")
+  unlimitedStock   Boolean       @default(true) @map("unlimited_stock")
+  stock            Int?
+  cutOffStart      String?       @map("cut_off_start")
+  cutOffEnd        String?       @map("cut_off_end")
+  supplierPayload  Json?         @map("supplier_payload")
+  lastSyncedAt     DateTime?     @map("last_synced_at")
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  category         Category      @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  transactions     Transaction[]
+
+  @@index([categoryId, isActive, sortOrder])
+  @@index([supplierSkuCode])
+  @@index([isFeatured])
+  @@map("products")
+}
+
+model ProductSyncLog {
+  id             String    @id @default(cuid())
+  provider       String    @default("DIGIFLAZZ")
+  mode           ApiMode   @default(SANDBOX)
+  status         String    // SUCCESS | FAILED | PARTIAL
+  triggeredBy    String?   @map("triggered_by")
+  totalFetched   Int       @default(0) @map("total_fetched")
+  createdCount   Int       @default(0) @map("created_count")
+  updatedCount   Int       @default(0) @map("updated_count")
+  disabledCount  Int       @default(0) @map("disabled_count")
+  errorMessage   String?   @map("error_message")
+  responseMeta   Json?     @map("response_meta")
+  startedAt      DateTime  @default(now()) @map("started_at")
+  finishedAt     DateTime? @map("finished_at")
+
+  @@index([startedAt])
+  @@index([status])
+  @@map("product_sync_logs")
+}
+
+// ============================================================
+// 8-9. TRANSACTIONS & TRANSACTION LOGS
+// ============================================================
+
+model Transaction {
+  id                  String            @id @default(cuid())
+  invoiceNumber       String            @unique @map("invoice_number")
+  idempotencyKey      String?           @unique @map("idempotency_key")
+  userId              String?           @map("user_id")
+  productId           String            @map("product_id")
+  promoId             String?           @map("promo_id")
+
+  // Snapshot fields for audit immutability
+  categoryName        String            @map("category_name")
+  productName         String            @map("product_name")
+  skuCode             String            @map("sku_code")
+  mode                ApiMode           @default(SANDBOX)
+
+  // Customer target account
+  targetUserId        String            @map("target_user_id")
+  targetZoneId        String?           @map("target_zone_id")
+  customerNo          String            @map("customer_no")
+  contactWhatsapp     String?           @map("contact_whatsapp")
+  contactEmail        String?           @map("contact_email")
+
+  // Financial breakdown
+  costPrice           Decimal           @db.Decimal(14, 2) @map("cost_price")
+  sellPrice           Decimal           @db.Decimal(14, 2) @map("sell_price")
+  discountAmount      Decimal           @default(0) @db.Decimal(14, 2) @map("discount_amount")
+  paymentFee          Decimal           @default(0) @db.Decimal(14, 2) @map("payment_fee")
+  totalAmount         Decimal           @db.Decimal(14, 2) @map("total_amount")
+  profitAmount        Decimal           @db.Decimal(14, 2) @map("profit_amount")
+
+  // Payment details
+  paymentMethodCode   String            @map("payment_method_code")
+  paymentMethodName   String            @map("payment_method_name")
+
+  // State machine
+  status              TransactionStatus @default(UNPAID)
+  paymentVerifiedAt   DateTime?         @map("payment_verified_at")
+  topupAttemptCount   Int               @default(0) @map("topup_attempt_count")
+  supplierRefId       String            @unique @map("supplier_ref_id")
+  supplierTrxId       String?           @map("supplier_trx_id")
+  supplierSn          String?           @map("supplier_sn")
+  supplierStatus      String?           @map("supplier_status")
+  supplierMessage     String?           @map("supplier_message")
+  supplierLastReq     Json?             @map("supplier_last_req")
+  supplierLastRes     Json?             @map("supplier_last_res")
+
+  paidAt              DateTime?         @map("paid_at")
+  processingAt        DateTime?         @map("processing_at")
+  completedAt         DateTime?         @map("completed_at")
+  failedAt            DateTime?         @map("failed_at")
+  expiredAt           DateTime?         @map("expired_at")
+  refundedAt          DateTime?         @map("refunded_at")
+
+  clientIp            String?           @map("client_ip")
+  userAgent           String?           @map("user_agent")
+  notes               String?
+  createdAt           DateTime          @default(now()) @map("created_at")
+  updatedAt           DateTime          @updatedAt @map("updated_at")
+
+  user                User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  product             Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  promo               Promotion?        @relation(fields: [promoId], references: [id], onDelete: SetNull)
+  logs                TransactionLog[]
+  invoice             PaymentInvoice?
+  paymentCallbacks    PaymentCallback[]
+  supplierCallbacks   SupplierCallback[]
+  notifications       Notification[]
+
+  @@index([invoiceNumber])
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
+  @@index([productId])
+  @@index([contactWhatsapp])
+  @@index([contactEmail])
+  @@index([createdAt])
+  @@map("transactions")
+}
+
+model TransactionLog {
+  id            String            @id @default(cuid())
+  transactionId String            @map("transaction_id")
+  actorType     String            @map("actor_type") // SYSTEM | CUSTOMER | ADMIN | TRIPAY | DIGIFLAZZ | WORKER
+  actorId       String?           @map("actor_id")
+  event         String
+  fromStatus    TransactionStatus? @map("from_status")
+  toStatus      TransactionStatus? @map("to_status")
+  message       String
+  payload       Json?
+  createdAt     DateTime          @default(now()) @map("created_at")
+
+  transaction   Transaction       @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@index([transactionId, createdAt])
+  @@map("transaction_logs")
+}
+
+// ============================================================
+// 10-13. PAYMENT CHANNELS, INVOICES, PAYMENT & SUPPLIER CALLBACKS
+// ============================================================
+
+model PaymentChannel {
+  id          String    @id @default(cuid())
+  code        String    @unique
+  name        String
+  group       String    // QRIS | Virtual Account | E-Wallet | Convenience Store | Other
+  iconUrl     String?   @map("icon_url")
+  feeFlat     Decimal   @default(0) @db.Decimal(14, 2) @map("fee_flat")
+  feePercent  Decimal   @default(0) @db.Decimal(6, 3) @map("fee_percent")
+  feePaidBy   FeePaidBy @default(CUSTOMER) @map("fee_paid_by")
+  minAmount   Decimal   @default(1000) @db.Decimal(14, 2) @map("min_amount")
+  maxAmount   Decimal   @default(10000000) @db.Decimal(14, 2) @map("max_amount")
+  isActive    Boolean   @default(true) @map("is_active")
+  sortOrder   Int       @default(0) @map("sort_order")
+  rawMeta     Json?     @map("raw_meta")
+  lastSyncedAt DateTime? @map("last_synced_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  invoices    PaymentInvoice[]
+
+  @@index([isActive, sortOrder])
+  @@index([group])
+  @@map("payment_channels")
+}
+
+model PaymentInvoice {
+  id               String          @id @default(cuid())
+  transactionId    String          @unique @map("transaction_id")
+  channelId        String?         @map("channel_id")
+  provider         String          @default("TRIPAY")
+  mode             ApiMode         @default(SANDBOX)
+  reference        String?         @unique
+  merchantRef      String          @unique @map("merchant_ref")
+  paymentMethod    String          @map("payment_method")
+  paymentName      String          @map("payment_name")
+  amount           Decimal         @db.Decimal(14, 2)
+  feeMerchant      Decimal         @default(0) @db.Decimal(14, 2) @map("fee_merchant")
+  feeCustomer      Decimal         @default(0) @db.Decimal(14, 2) @map("fee_customer")
+  totalFee         Decimal         @default(0) @db.Decimal(14, 2) @map("total_fee")
+  amountReceived   Decimal         @default(0) @db.Decimal(14, 2) @map("amount_received")
+  payCode          String?         @map("pay_code")
+  payUrl           String?         @map("pay_url")
+  checkoutUrl      String?         @map("checkout_url")
+  qrString         String?         @map("qr_string")
+  qrUrl            String?         @map("qr_url")
+  instructions     Json?
+  status           String          @default("UNPAID") // UNPAID | PAID | EXPIRED | FAILED | REFUND
+  expiredAt        DateTime        @map("expired_at")
+  paidAt           DateTime?       @map("paid_at")
+  requestPayload   Json?           @map("request_payload")
+  responsePayload  Json?           @map("response_payload")
+  createdAt        DateTime        @default(now()) @map("created_at")
+  updatedAt        DateTime        @updatedAt @map("updated_at")
+
+  transaction      Transaction     @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  channel          PaymentChannel? @relation(fields: [channelId], references: [id], onDelete: SetNull)
+
+  @@index([status, expiredAt])
+  @@index([merchantRef])
+  @@map("payment_invoices")
+}
+
+model PaymentCallback {
+  id             String       @id @default(cuid())
+  transactionId  String?      @map("transaction_id")
+  provider       String       @default("TRIPAY")
+  event          String
+  reference      String?
+  merchantRef    String?      @map("merchant_ref")
+  signature      String?
+  signatureValid Boolean      @default(false) @map("signature_valid")
+  idempotencyKey String       @unique @map("idempotency_key")
+  status         String?
+  processed      Boolean      @default(false)
+  processError   String?      @map("process_error")
+  rawHeaders     Json?        @map("raw_headers")
+  rawBody        String       @map("raw_body")
+  payload        Json?
+  ipAddress      String?      @map("ip_address")
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  transaction    Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@index([reference])
+  @@index([merchantRef])
+  @@index([createdAt])
+  @@map("payment_callbacks")
+}
+
+model SupplierCallback {
+  id             String       @id @default(cuid())
+  transactionId  String?      @map("transaction_id")
+  provider       String       @default("DIGIFLAZZ")
+  event          String?
+  refId          String?      @map("ref_id")
+  signature      String?
+  signatureValid Boolean      @default(false) @map("signature_valid")
+  idempotencyKey String       @unique @map("idempotency_key")
+  supplierStatus String?      @map("supplier_status")
+  processed      Boolean      @default(false)
+  processError   String?      @map("process_error")
+  rawHeaders     Json?        @map("raw_headers")
+  rawBody        String       @map("raw_body")
+  payload        Json?
+  ipAddress      String?      @map("ip_address")
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  transaction    Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@index([refId])
+  @@index([createdAt])
+  @@map("supplier_callbacks")
+}
+
+// ============================================================
+// 14. API SETTINGS (ENCRYPTED AT REST)
+// ============================================================
+
+model ApiSetting {
+  id                String      @id @default(cuid())
+  provider          ApiProvider @unique
+  mode              ApiMode     @default(SANDBOX)
+  isEnabled         Boolean     @default(false) @map("is_enabled")
+  encryptedConfig   String?     @map("encrypted_config") // AES-256-GCM JSON payload
+  configMeta        Json?       @map("config_meta") // Non-secret metadata (e.g., last updated, configured fields)
+  lastTestAt        DateTime?   @map("last_test_at")
+  lastTestStatus    String?     @map("last_test_status") // CONNECTED | FAILED | UNCONFIGURED
+  lastTestMessage   String?     @map("last_test_message")
+  lastBalance       Decimal?    @db.Decimal(14, 2) @map("last_balance")
+  createdAt         DateTime    @default(now()) @map("created_at")
+  updatedAt         DateTime    @updatedAt @map("updated_at")
+
+  @@map("api_settings")
+}
+
+model ApiLog {
+  id          String      @id @default(cuid())
+  provider    ApiProvider
+  mode        ApiMode     @default(SANDBOX)
+  endpoint    String
+  method      String      @default("POST")
+  statusCode  Int?        @map("status_code")
+  durationMs  Int?        @map("duration_ms")
+  success     Boolean     @default(false)
+  refCode     String?     @map("ref_code")
+  requestBody Json?       @map("request_body")
+  responseBody Json?      @map("response_body")
+  errorMessage String?    @map("error_message")
+  createdAt   DateTime    @default(now()) @map("created_at")
+
+  @@index([provider, createdAt])
+  @@index([refCode])
+  @@map("api_logs")
+}
+
+// ============================================================
+// 15. PROMOTIONS
+// ============================================================
+
+model Promotion {
+  id            String        @id @default(cuid())
+  code          String        @unique
+  name          String
+  description   String?
+  discountType  DiscountType  @map("discount_type")
+  discountValue Decimal       @db.Decimal(14, 2) @map("discount_value")
+  maxDiscount   Decimal?      @db.Decimal(14, 2) @map("max_discount")
+  minPurchase   Decimal       @default(0) @db.Decimal(14, 2) @map("min_purchase")
+  usageLimit    Int?          @map("usage_limit")
+  usedCount     Int           @default(0) @map("used_count")
+  startsAt      DateTime?     @map("starts_at")
+  endsAt        DateTime?     @map("ends_at")
+  isActive      Boolean       @default(true) @map("is_active")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  transactions  Transaction[]
+
+  @@index([code, isActive])
+  @@map("promotions")
+}
+
+// ============================================================
+// 16. NOTIFICATIONS
+// ============================================================
+
+model Notification {
+  id            String              @id @default(cuid())
+  transactionId String?             @map("transaction_id")
+  channel       NotificationChannel
+  recipient     String
+  eventType     String              @map("event_type") // PAYMENT_RECEIVED | TOPUP_SUCCESS | TOPUP_FAILED | INVOICE_EXPIRED | SUPPLIER_ALERT
+  title         String
+  message       String
+  status        NotificationStatus  @default(PENDING)
+  providerRes   Json?               @map("provider_res")
+  errorMessage  String?             @map("error_message")
+  sentAt        DateTime?           @map("sent_at")
+  createdAt     DateTime            @default(now()) @map("created_at")
+
+  transaction   Transaction?        @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([transactionId])
+  @@map("notifications")
+}
+
+// ============================================================
+// 17. AUDIT LOGS
+// ============================================================
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  adminId    String?  @map("admin_id")
+  adminEmail String?  @map("admin_email")
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  summary    String
+  beforeData Json?    @map("before_data")
+  afterData  Json?    @map("after_data")
+  ipAddress  String?  @map("ip_address")
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  admin      Admin?   @relation(fields: [adminId], references: [id], onDelete: SetNull)
+
+  @@index([adminId, createdAt])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ============================================================
+// 18. WEBSITE SETTINGS & PRICING RULES
+// ============================================================
+
+model WebsiteSetting {
+  id                   String       @id @default("default")
+  siteName             String       @default("NexaTopup") @map("site_name")
+  tagline              String       @default("Top-Up Game Otomatis, Cepat & Aman 24/7")
+  description          String       @default("Platform top-up game otomatis dengan integrasi pembayaran resmi Tripay dan supplier Digiflazz.")
+  logoUrl              String?      @map("logo_url")
+  faviconUrl           String?      @map("favicon_url")
+  primaryColor         String       @default("#2563EB") @map("primary_color")
+  accentColor          String       @default("#38BDF8") @map("accent_color")
+  contactWhatsapp      String?      @map("contact_whatsapp")
+  contactEmail         String?      @map("contact_email")
+  contactTelegram      String?      @map("contact_telegram")
+  helpContent          String?      @map("help_content")
+  bannersJson          Json?        @map("banners_json")
+  maintenanceMode      Boolean      @default(false) @map("maintenance_mode")
+  maintenanceMessage   String?      @map("maintenance_message")
+
+  // Global pricing defaults
+  globalMarginType     MarginType   @default(PERCENT) @map("global_margin_type")
+  globalMarginValue    Decimal      @default(5) @db.Decimal(14, 2) @map("global_margin_value")
+  globalRoundingMode   RoundingMode @default(UP_100) @map("global_rounding_mode")
+  invoiceExpiryMinutes Int          @default(60) @map("invoice_expiry_minutes")
+  maxTopupRetries      Int          @default(3) @map("max_topup_retries")
+
+  updatedAt            DateTime     @updatedAt @map("updated_at")
+
+  @@map("website_settings")
+}
+
+// ============================================================
+// AUTOMATION ENGINE: BACKGROUND JOB QUEUE
+// ============================================================
+
+model BackgroundJob {
+  id             String    @id @default(cuid())
+  type           JobType
+  status         JobStatus @default(PENDING)
+  idempotencyKey String?   @unique @map("idempotency_key")
+  payload        Json
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(3) @map("max_attempts")
+  runAt          DateTime  @default(now()) @map("run_at")
+  lockedAt       DateTime? @map("locked_at")
+  lockedBy       String?   @map("locked_by")
+  completedAt    DateTime? @map("completed_at")
+  lastError      String?   @map("last_error")
+  result         Json?
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@index([status, runAt])
+  @@index([type, status])
+  @@map("background_jobs")
+}
